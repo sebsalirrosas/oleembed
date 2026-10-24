@@ -1,0 +1,290 @@
+"""Tests de `oleembed.embeber_anexos`: chequeos estructurales del `.docx`
+resultante (N objetos OLE, content types, relaciones) + round-trip SHA256 de
+cada archivo embebido contra su original + que los iconos EMF embebidos
+realmente se vean (oráculo GDI).
+
+Autocontenido: genera sus propios `.docx` base y anexos de muestra (xlsx,
+zip, pdf) dentro de fixtures de pytest -- no depende de nada fuera de este
+archivo ni del proyecto padre.
+
+El chequeo con Word COM (`Documents.Open`, solo lectura) es OPCIONAL: se
+salta si no hay `pywin32` instalado (`pytest.importorskip`). NUNCA usa
+`OLEFormat.DoVerb`/`SaveAs` (se cuelgan con Word real) -- solo abre el
+documento, cuenta los `InlineShapes` y lo cierra; mata WINWORD al final
+por las dudas (COM a veces deja el proceso huérfano pese a `Quit()`).
+"""
+from __future__ import annotations
+
+import hashlib
+import struct
+import subprocess
+import sys
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from docx import Document
+
+from oleembed import embeber_anexos
+from oleembed.cfb import read_cfb_stream
+from oleembed.ole import parsear_ole10native
+
+# --- generación de anexos de muestra (autocontenida) ------------------------
+
+
+def _pdf_minimo() -> bytes:
+    """PDF mínimo válido (1 página, texto), construido a mano en stdlib pura
+    (ver `examples/crear_pdf_muestra.py` para la versión CLI/comentada)."""
+    contenido_stream = b"BT /F1 18 Tf 20 50 Td (oleembed - test) Tj ET"
+    objetos = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(contenido_stream), contenido_stream),
+    ]
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, cuerpo in enumerate(objetos, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, cuerpo)
+    startxref = len(out)
+    n = len(objetos) + 1
+    out += b"xref\n0 %d\n" % n
+    out += b"0000000000 65535 f \n"
+    for off in offsets[1:]:
+        out += b"%010d 00000 n \n" % off
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (n, startxref)
+    return bytes(out)
+
+
+def _xlsx_minimo() -> bytes:
+    """Un `.xlsx` real mínimo (usa `openpyxl`, dependencia de test/dev)."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "hola"
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _zip_minimo() -> bytes:
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("archivo.txt", "contenido de prueba\n")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def anexos(tmp_path: Path) -> dict[str, Path]:
+    """Crea, dentro de `tmp_path`, los tres anexos de muestra (1 xlsx + 1 zip
+    + 1 pdf) usados por los tests de esta suite. Devuelve
+    {nombre_archivo: ruta}, en el orden en que se embeben."""
+    datos = {
+        "Reporte.xlsx": _xlsx_minimo(),
+        "Sincronización.zip": _zip_minimo(),
+        "muestra.pdf": _pdf_minimo(),
+    }
+    rutas = {}
+    for nombre, data in datos.items():
+        ruta = tmp_path / nombre
+        ruta.write_bytes(data)
+        rutas[nombre] = ruta
+    return rutas
+
+
+@pytest.fixture
+def docx_base(tmp_path: Path) -> Path:
+    """`.docx` base con el placeholder por defecto ("OLE_AQUI")."""
+    ruta = tmp_path / "_base.docx"
+    doc = Document()
+    doc.add_heading("Test oleembed", level=1)
+    doc.add_paragraph("OLE_AQUI")
+    doc.save(str(ruta))
+    return ruta
+
+
+@pytest.fixture
+def salida_docx(tmp_path: Path, docx_base: Path, anexos: dict[str, Path]) -> Path:
+    salida = tmp_path / "salida.docx"
+    embeber_anexos(docx_base, list(anexos.values()), salida)
+    return salida
+
+
+# --- helpers de verificación --------------------------------------------
+
+
+def _native_de_bin_independiente(binb: bytes) -> bytes:
+    """Extrae `nativeData` de un `oleObject*.bin` (CFB) usando `olefile`
+    (parser independiente de terceros, NO el `oleembed.cfb` propio) para que
+    el round-trip no sea circular. Solo se llama si `olefile` está instalado
+    (ver `test_roundtrip_sha256_por_anexo`)."""
+    import olefile
+
+    raw = olefile.OleFileIO(BytesIO(binb)).openstream("\x01Ole10Native").read()
+    off = 4 + 2
+    for _ in range(2):  # saltar label y fileName (ASCIIZ)
+        off = raw.index(b"\x00", off) + 1
+    off += 2 + 2
+    tplen = struct.unpack_from("<I", raw, off)[0]
+    off += 4 + tplen
+    nsize = struct.unpack_from("<I", raw, off)[0]
+    off += 4
+    return raw[off:off + nsize]
+
+
+def _native_de_bin_propio(binb: bytes) -> bytes:
+    """Igual que arriba, pero con el lector CFB propio (`oleembed.cfb`) +
+    `oleembed.ole.parsear_ole10native`. Sirve de verificación adicional
+    (además de la independiente con `olefile`) de que nuestro escritor y
+    lector son consistentes entre sí."""
+    raw = read_cfb_stream(binb, "\x01Ole10Native")
+    return parsear_ole10native(raw)["native_data"]
+
+
+def _matar_winword() -> None:
+    subprocess.run(
+        ["taskkill", "/IM", "WINWORD.EXE", "/F"],
+        capture_output=True,
+    )
+
+
+# --- tests ---------------------------------------------------------------
+
+
+def test_estructura_del_paquete(salida_docx: Path, anexos: dict[str, Path]) -> None:
+    with zipfile.ZipFile(salida_docx) as z:
+        nombres = z.namelist()
+        doc = z.read("word/document.xml").decode("utf-8")
+        content_types = z.read("[Content_Types].xml").decode("utf-8")
+        rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+        embeds = [n for n in nombres if n.startswith("word/embeddings/")]
+        iconos = [n for n in nombres if n.startswith("word/media/oleicon")]
+
+    n = len(anexos)
+    assert doc.count("<w:object") == n
+    assert "OLE_AQUI" not in doc
+    assert doc.count('ProgID="Excel.Sheet.12"') == 1   # el .xlsx
+    assert doc.count('ProgID="Package"') == 2          # el .zip + el .pdf
+    assert len(embeds) == n
+    assert len(iconos) == n
+    assert 'Extension="emf"' in content_types
+    assert 'Extension="bin"' in content_types
+    assert "/word/embeddings/oleObject1.xlsx" in content_types
+    assert rels.count("<Relationship") >= 2 * n  # 1 ole + 1 icono por anexo
+
+
+def test_roundtrip_sha256_por_anexo(salida_docx: Path, anexos: dict[str, Path]) -> None:
+    with zipfile.ZipFile(salida_docx) as z:
+        embeds = {n: z.read(n) for n in z.namelist() if n.startswith("word/embeddings/")}
+
+    sha_esperados = {hashlib.sha256(p.read_bytes()).hexdigest() for p in anexos.values()}
+
+    sha_obtenidos_propio = set()
+    for nombre, data in embeds.items():
+        emb = data if nombre.endswith(".xlsx") else _native_de_bin_propio(data)
+        sha_obtenidos_propio.add(hashlib.sha256(emb).hexdigest())
+    assert sha_obtenidos_propio == sha_esperados
+
+    try:
+        import olefile  # noqa: F401
+    except ImportError:
+        return  # verificación independiente opcional; ya se probó arriba con el lector propio
+
+    sha_obtenidos_indep = set()
+    for nombre, data in embeds.items():
+        emb = data if nombre.endswith(".xlsx") else _native_de_bin_independiente(data)
+        sha_obtenidos_indep.add(hashlib.sha256(emb).hexdigest())
+    assert sha_obtenidos_indep == sha_esperados
+
+
+def test_placeholder_configurable(tmp_path: Path, anexos: dict[str, Path]) -> None:
+    """`embeber_anexos` acepta un `placeholder` distinto del default
+    ("OLE_AQUI")."""
+    base = tmp_path / "_base_custom.docx"
+    doc = Document()
+    doc.add_paragraph("MI_MARCADOR")
+    doc.save(str(base))
+
+    salida = tmp_path / "salida_custom.docx"
+    embeber_anexos(base, list(anexos.values()), salida, placeholder="MI_MARCADOR")
+
+    with zipfile.ZipFile(salida) as z:
+        doc_xml = z.read("word/document.xml").decode("utf-8")
+    assert doc_xml.count("<w:object") == len(anexos)
+    assert "MI_MARCADOR" not in doc_xml
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requiere GDI de Windows")
+def test_iconos_embebidos_renderizan(salida_docx: Path) -> None:
+    """Cada icono EMF embebido en el `.docx` de salida se ve de verdad
+    (oráculo GDI: `SetEnhMetaFileBits` + `PlayEnhMetaFile` sobre un DIB
+    centinela) -- no hace falta abrir Word para confirmar que no está en
+    blanco."""
+    from _oraculo_emf import EMFInvalido, render_y_analizar
+    from oleembed.icons import dimensiones_lienzo
+
+    w_px, h_px = dimensiones_lienzo()
+    with zipfile.ZipFile(salida_docx) as z:
+        iconos = [n for n in z.namelist() if n.startswith("word/media/oleicon")]
+        assert iconos
+        for nombre in iconos:
+            data = z.read(nombre)
+            try:
+                r = render_y_analizar(data, w_px * 4, h_px * 4)
+            except EMFInvalido as exc:
+                pytest.fail(f"{nombre}: EMF rechazado por GDI ({exc})")
+            assert r["veredicto_ok"], f"{nombre}: no muestra contenido (EMF en blanco)"
+
+
+def test_word_com_reconoce_los_objetos(salida_docx: Path, anexos: dict[str, Path]) -> None:
+    """Verificación opcional con Word COM real: abre el `.docx` (solo
+    lectura, `Documents.Open` -- NUNCA `DoVerb`/`SaveAs`, que se cuelgan) y
+    confirma que Word reconoce los N objetos OLE con su ProgID correcto. Se
+    salta si no hay `pywin32` instalado.
+
+    También se salta (en vez de fallar) ante un `pywintypes.com_error` al
+    intentar abrir el documento: en algunos entornos sandboxeados la
+    automatización COM de Word queda bloqueada por completo (falla incluso
+    para abrir un `.docx` sin ningún objeto OLE) por motivos ajenos a esta
+    librería -- ver el caveat en `README.md`. La corrección del formato ya
+    está cubierta, de forma independiente, por
+    `test_estructura_del_paquete`, `test_roundtrip_sha256_por_anexo` y
+    `test_iconos_embebidos_renderizan`."""
+    win32 = pytest.importorskip("win32com.client")
+    import pywintypes
+
+    word = win32.DispatchEx("Word.Application")
+    word.Visible = False
+    word.DisplayAlerts = 0
+    try:
+        try:
+            doc = word.Documents.Open(str(salida_docx), False, True)
+        except pywintypes.com_error as exc:
+            pytest.skip(
+                "Word COM rechazó Documents.Open en este entorno "
+                f"(automatización de Word no disponible/bloqueada): {exc}"
+            )
+        try:
+            total = doc.InlineShapes.Count
+            progids = []
+            for i in range(total):
+                sh = doc.InlineShapes.Item(i + 1)
+                es_ole = sh.Type == 1  # wdInlineShapeEmbeddedOLEObject
+                progids.append(sh.OLEFormat.ProgID if es_ole else None)
+        finally:
+            doc.Close(False)
+    finally:
+        try:
+            word.Quit()
+        finally:
+            _matar_winword()
+
+    assert total == len(anexos)
+    assert all(progids)
+    assert progids.count("Excel.Sheet.12") == 1
+    assert progids.count("Package") == 2

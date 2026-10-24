@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# artefactos generados por ejemplos/tests
+*.docx
+examples/_salida/
+_iconos_png/
+tests/_work/
