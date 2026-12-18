@@ -4,23 +4,40 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oleembed"
-version = "0.1.0"
-description = "Embebe archivos como objetos OLE (icono) dentro de un .docx, sin Word ni COM en runtime (stdlib puro + ctypes, Windows-only)."
+# La versión se define en un solo lugar: `__version__` en
+# oleembed/__init__.py (ver [tool.setuptools.dynamic] más abajo).
+dynamic = ["version"]
+description = "Attach files to Word documents programmatically: embed Excel, PDF, ZIP as OLE icons in .docx with Python, in the background, without opening Word."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "sebsalirrosas" }]
-keywords = ["ole", "docx", "word", "compound-file-binary", "ctypes"]
+keywords = [
+    "ole", "ole-object", "docx", "word", "embed", "attachment", "excel",
+    "pdf", "headless", "office-automation", "compound-file-binary",
+]
 classifiers = [
-    "Programming Language :: Python :: 3",
-    "Operating System :: Microsoft :: Windows",
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Office Suites",
     "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
 ]
 # Sin dependencias de runtime: stdlib pura + ctypes.
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/sebsalirrosas/oleembed"
+Source = "https://github.com/sebsalirrosas/oleembed"
+Issues = "https://github.com/sebsalirrosas/oleembed/issues"
 
 [project.optional-dependencies]
 # Dependencias de desarrollo: tests, ejemplos y herramientas de validación
@@ -39,6 +56,9 @@ dev = [
     "python-docx>=1.1",
     "openpyxl>=3.1",
 ]
+
+[tool.setuptools.dynamic]
+version = { attr = "oleembed.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["oleembed*"]

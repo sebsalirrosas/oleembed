@@ -1,0 +1,7 @@
+# Archivos extra del paquete de código fuente (.tar.gz). El wheel (.whl)
+# solo lleva el paquete `oleembed`.
+graft tests
+graft examples
+graft docs
+prune tests/_work
+prune examples/_salida

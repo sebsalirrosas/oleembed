@@ -4,13 +4,14 @@
 or third-party packages.**
 
 [![tests](https://github.com/sebsalirrosas/oleembed/actions/workflows/tests.yml/badge.svg)](https://github.com/sebsalirrosas/oleembed/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/oleembed)](https://pypi.org/project/oleembed/)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 <p align="center">
-  <img src="docs/images/before-after.png" width="760"
+  <img src="https://raw.githubusercontent.com/sebsalirrosas/oleembed/main/docs/images/before-after.png" width="760"
        alt="Left: a Word template with an OLE_AQUI placeholder paragraph. Right: the generated document, where the placeholder was replaced by three icons: Q4 sales.xlsx, Signed contract.pdf and Source code.zip.">
 </p>
 
@@ -41,7 +42,7 @@ Word does not need to be installed or running.
   overwritten.
 
 <p align="center">
-  <img src="docs/images/icons.png" width="620"
+  <img src="https://raw.githubusercontent.com/sebsalirrosas/oleembed/main/docs/images/icons.png" width="620"
        alt="Six embedded objects as Word renders them: Budget.xlsx, Letter.docx, Invoice.pdf, Backup.zip, Notes.txt and Data.csv, each with its own system icon.">
 </p>
 
@@ -56,15 +57,23 @@ Word does not need to be installed or running.
 
 ## Installation
 
-From the root of the cloned repository:
-
 ```powershell
-python -m pip install -e .
+pip install oleembed
 ```
 
-For development (tests, examples and validation tools):
+or, with [uv](https://docs.astral.sh/uv/):
 
 ```powershell
+uv add oleembed
+```
+
+### From source
+
+To work on the library itself (tests, examples and validation tools):
+
+```powershell
+git clone https://github.com/sebsalirrosas/oleembed.git
+cd oleembed
 python -m pip install -e ".[dev]"
 ```
 
@@ -93,9 +102,8 @@ To use a different placeholder:
 embeber_anexos("template.docx", files, "output.docx", placeholder="ATTACHMENTS_HERE")
 ```
 
-> [!TIP]
-> Type the placeholder in one go and do not format only part of it. Word may
-> split text into several pieces ("runs") internally, and then the
+> **Tip:** type the placeholder in one go and do not format only part of it.
+> Word may split text into several pieces ("runs") internally, and then the
 > placeholder is not found.
 
 ## API
@@ -123,30 +131,26 @@ internal and may change.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    F["Each file"] --> Q{"Office file?<br/>.xlsx .docx .pptx"}
-    Q -- yes --> N["Stored as is<br/>(native OLE object)"]
-    Q -- no --> P["Wrapped in an OLE Package<br/>(Compound File Binary,<br/>written in pure Python)"]
-    F --> I["System icon + file name<br/>drawn as EMF with GDI"]
-    N --> D["output.docx<br/>icon replaces the placeholder"]
-    P --> D
-    I --> D
-```
+`embeber_anexos()` opens the template as a ZIP file, adds one embedded
+object per file and writes the result. Word is never started.
 
-- **Office files** are stored unchanged as parts of the `.docx` package.
-- **Other files** are wrapped in a Compound File Binary (OLE2) container,
-  built in pure Python, with the `\x01CompObj`, `\x01Ole10Native` and
-  `\x03ObjInfo` streams that Word expects from a real Package object.
-- **The icon** is the one Windows shows for that extension
-  (`SHGetFileInfo`), recorded together with the file name as an EMF image.
+| File type | How it is embedded | Double-click in Word opens it with |
+|---|---|---|
+| `.xlsx`, `.docx`, `.pptx` | Stored unchanged, as a native OLE object (`Excel.Sheet.12`, `Word.Document.12`, `PowerPoint.Show.12`) | Excel, Word or PowerPoint |
+| Any other type (`.pdf`, `.zip`, `.txt`, ...) | Wrapped in an OLE "Package": a Compound File Binary (OLE2) container, written in pure Python, with the `\x01CompObj`, `\x01Ole10Native` and `\x03ObjInfo` streams that Word expects | The program Windows associates with the file |
+
+In both cases the icon is the one Windows shows for that extension
+(`SHGetFileInfo`), recorded together with the file name as an EMF image.
 
 The binary layouts, the shortcuts taken in the CFB writer, the bugs found
 along the way and how everything was checked against real Word are
-documented in [`docs/formato-ole-interno.md`](docs/formato-ole-interno.md)
+documented in
+[`docs/formato-ole-interno.md`](https://github.com/sebsalirrosas/oleembed/blob/main/docs/formato-ole-interno.md)
 (in Spanish).
 
 ## Example
+
+From a clone of the repository:
 
 ```powershell
 python examples\demo_multi.py
@@ -180,10 +184,9 @@ python -m pytest tests -v
 
 The tests are skipped automatically outside Windows.
 
-> [!NOTE]
-> On machines where Office automation is restricted (for example by some
-> corporate security tools), opening any document through COM can fail
-> even when the document is fine. The Word test detects that case and is
+> **Note:** on machines where Office automation is restricted (for example
+> by some corporate security tools), opening any document through COM can
+> fail even when the document is fine. The Word test detects that case and is
 > skipped instead of failing. The other tests already prove that the
 > document is correct.
 
@@ -215,8 +218,9 @@ oleembed/            (repository root)
   phishing technique: if the files come from other people, filter their
   extensions before calling `embeber_anexos`.
 
-To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+To report a vulnerability, see
+[`SECURITY.md`](https://github.com/sebsalirrosas/oleembed/blob/main/SECURITY.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/sebsalirrosas/oleembed/blob/main/LICENSE)
