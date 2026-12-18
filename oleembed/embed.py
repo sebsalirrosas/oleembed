@@ -77,6 +77,8 @@ def _dimensiones_pt(ancho_pt: float = _ANCHO_PT_OBJETO) -> tuple[float, float]:
 def _asegurar_ns(xml: str) -> str:
     """Añade los namespaces VML (v, o, w10) al elemento raíz <w:document> si faltan."""
     m = re.search(r"<w:document\b[^>]*>", xml)
+    if not m:
+        raise ValueError("word/document.xml no tiene elemento raíz <w:document>")
     tag = m.group(0)
     extra = "".join(f' {k}="{v}"' for k, v in _NS_EXTRA.items() if k not in tag)
     return xml.replace(tag, tag[:-1] + extra + ">", 1) if extra else xml
@@ -132,11 +134,20 @@ def embeber_anexos(
 
     Cada objeto resultante tiene su icono real según el tipo de archivo y
     sus propios identificadores (rId, ShapeID, ObjectID, nombre de parte)
-    únicos, para poder coexistir varios en el mismo documento.
+    únicos, para poder coexistir varios en el mismo documento — también con
+    objetos que `docx_base` ya tuviera (p.ej. una salida previa de esta
+    función usada como plantilla): nunca se sobrescribe una parte existente.
 
     No lanza si `archivos` está vacío (el placeholder simplemente se
     reemplaza por nada); sí propaga errores de E/S si algún archivo no
-    existe o `docx_base`/`salida` no son rutas válidas.
+    existe o `docx_base`/`salida` no son rutas válidas, y lanza
+    `ValueError` (sin escribir `salida`) si `docx_base` no contiene el
+    `placeholder`.
+
+    Seguridad: `docx_base` y los `archivos` se leen completos en memoria;
+    usar solo plantillas de confianza (un `.docx` es un ZIP y podría ser un
+    "zip bomb"). Cualquier extensión se embebe tal cual, incluidos
+    ejecutables: validar `archivos` antes si vienen de terceros.
     """
     docx_base = Path(docx_base)
     salida = Path(salida)
@@ -145,15 +156,35 @@ def embeber_anexos(
     with zipfile.ZipFile(docx_base, "r") as z:
         contenido = {n: z.read(n) for n in z.namelist()}
 
+    doc = _asegurar_ns(contenido["word/document.xml"].decode("utf-8"))
+    rels_xml = contenido["word/_rels/document.xml.rels"].decode("utf-8")
+
+    # Identificadores ya usados por la plantilla, para no pisarlos.
+    rids_usados = set(re.findall(r'\bId="([^"]+)"', rels_xml))
+    ids_doc_usados = set(re.findall(r'\b(?:id|ShapeID|ObjectID)="([^"]+)"', doc))
+    partes_usadas = {n.rsplit(".", 1)[0] for n in contenido}  # sin extensión
+
+    def _indice_libre(n: int) -> bool:
+        return (f"rIdOle{n}" not in rids_usados
+                and f"rIdOleIcon{n}" not in rids_usados
+                and f"_x0000_i{1030 + n}" not in ids_doc_usados
+                and f"_160000{n:04d}" not in ids_doc_usados
+                and f"word/embeddings/oleObject{n}" not in partes_usadas
+                and f"word/media/oleicon{n}" not in partes_usadas)
+
     partes: dict[str, bytes] = {}
     ct_defaults: dict[str, str] = {"emf": "image/x-emf"}
     ct_overrides: dict[str, str] = {}
     rels: list[tuple[str, str, str]] = []
     markups: list[str] = []
 
-    for i, arch in enumerate(archivos, start=1):
+    i = 0
+    for arch in archivos:
+        i += 1
+        while not _indice_libre(i):
+            i += 1
         ext = arch.suffix.lower()
-        rid_ole, rid_img = f"rId{900 + i}", f"rId{950 + i}"
+        rid_ole, rid_img = f"rIdOle{i}", f"rIdOleIcon{i}"
         shape_id, obj_id = f"_x0000_i{1030 + i}", f"_160000{i:04d}"
         partes[f"word/media/oleicon{i}.emf"] = icono_emf(arch)
         rels.append((rid_img, _REL_IMAGE, f"media/oleicon{i}.emf"))
@@ -173,12 +204,16 @@ def embeber_anexos(
 
         markups.append(_markup_objeto(shape_id, obj_id, rid_ole, rid_img, prog_id))
 
-    # --- document.xml: namespaces + reemplazar el párrafo del placeholder ---
-    doc = _asegurar_ns(contenido["word/document.xml"].decode("utf-8"))
-    doc = re.sub(
+    # --- document.xml: reemplazar el párrafo del placeholder ---
+    doc, reemplazos = re.subn(
         r"<w:p\b(?:(?!</w:p>).)*?" + re.escape(placeholder) + r".*?</w:p>",
-        "".join(markups), doc, count=1, flags=re.DOTALL,
+        lambda _m: "".join(markups), doc, count=1, flags=re.DOTALL,
     )
+    if not reemplazos:
+        raise ValueError(
+            f"no se encontró el placeholder {placeholder!r} en {docx_base} "
+            "(debe estar entero dentro de un mismo párrafo)"
+        )
     contenido["word/document.xml"] = doc.encode("utf-8")
 
     # --- [Content_Types].xml ---
@@ -192,8 +227,7 @@ def embeber_anexos(
     contenido["[Content_Types].xml"] = ct_xml.replace("</Types>", add + "</Types>", 1).encode("utf-8")
 
     # --- relaciones ---
-    rels_xml = contenido["word/_rels/document.xml.rels"].decode("utf-8")
-    add = "".join(f'<Relationship Id="{rid}" Type="{t}" Target="{tgt}"/>' for rid, t, tgt in rels)
+    add ="".join(f'<Relationship Id="{rid}" Type="{t}" Target="{tgt}"/>' for rid, t, tgt in rels)
     contenido["word/_rels/document.xml.rels"] = rels_xml.replace(
         "</Relationships>", add + "</Relationships>", 1).encode("utf-8")
 

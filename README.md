@@ -23,8 +23,9 @@ reales del sistema.
 
 ## Instalación
 
+Desde la raíz del repositorio clonado:
+
 ```powershell
-cd poc_ole
 python -m pip install -e .
 ```
 
@@ -96,7 +97,7 @@ soportada, aunque están documentados para quien necesite mantenerlos.
 ## Estructura del proyecto
 
 ```
-poc_ole/
+oleembed/  (raíz del repo)
 ├─ oleembed/          # el paquete (API pública: embeber_anexos)
 │  ├─ embed.py         # cirugía del .docx + embeber_anexos
 │  ├─ ole.py           # internals OLE "Package" (Ole10Native/CompObj/ObjInfo)
@@ -149,3 +150,23 @@ python -m pytest tests -v
 > objetos con su ProgID correcto.
 
 Ambos módulos de test se saltan automáticamente fuera de Windows.
+
+## Seguridad
+
+- **Sin rutas de la máquina de origen.** El stream `Ole10Native` de los
+  objetos "Package" guarda solo el *nombre* del archivo, nunca su ruta
+  absoluta ni el `%TEMP%` de quien genera el documento (Word sí lo hace, y
+  así filtra el usuario de Windows y la estructura de carpetas).
+- **Plantillas de confianza.** `docx_base` y los anexos se leen completos en
+  memoria; un `.docx` es un ZIP, así que una plantilla maliciosa podría ser
+  un *zip bomb*. Usa solo plantillas propias o validadas.
+- **Cualquier archivo se embebe tal cual**, incluidos ejecutables
+  (`.exe`, `.js`, `.bat`, ...). Embeber ejecutables en objetos OLE Package es
+  una técnica de phishing conocida: si los anexos vienen de terceros, filtra
+  las extensiones antes de llamar a `embeber_anexos`.
+
+Para reportar una vulnerabilidad, ver [`SECURITY.md`](SECURITY.md).
+
+## Licencia
+
+[MIT](LICENSE).

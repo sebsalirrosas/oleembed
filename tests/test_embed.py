@@ -10,12 +10,14 @@ archivo ni del proyecto padre.
 El chequeo con Word COM (`Documents.Open`, solo lectura) es OPCIONAL: se
 salta si no hay `pywin32` instalado (`pytest.importorskip`). NUNCA usa
 `OLEFormat.DoVerb`/`SaveAs` (se cuelgan con Word real) -- solo abre el
-documento, cuenta los `InlineShapes` y lo cierra; mata WINWORD al final
-por las dudas (COM a veces deja el proceso huérfano pese a `Quit()`).
+documento, cuenta los `InlineShapes` y lo cierra; al final mata el WINWORD
+que haya lanzado el propio test, si quedó huérfano (COM a veces lo deja
+vivo pese a `Quit()`), sin tocar los Word que ya estuvieran abiertos.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 import subprocess
 import sys
@@ -146,11 +148,26 @@ def _native_de_bin_propio(binb: bytes) -> bytes:
     return parsear_ole10native(raw)["native_data"]
 
 
-def _matar_winword() -> None:
-    subprocess.run(
-        ["taskkill", "/IM", "WINWORD.EXE", "/F"],
-        capture_output=True,
-    )
+def _pids_winword() -> set[int]:
+    """PIDs de los procesos WINWORD.EXE vivos en este momento."""
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"],
+        capture_output=True, text=True,
+    ).stdout
+    pids = set()
+    for linea in out.splitlines():
+        campos = [c.strip('"') for c in linea.split('","')]
+        if len(campos) > 1 and campos[1].isdigit():
+            pids.add(int(campos[1]))
+    return pids
+
+
+def _matar_winword(previos: set[int]) -> None:
+    """Mata SOLO los WINWORD.EXE que no existían antes de lanzar el test (el
+    huérfano que a veces deja COM), nunca los Word que el desarrollador ya
+    tenía abiertos (podría perder trabajo sin guardar)."""
+    for pid in _pids_winword() - previos:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
 
 
 # --- tests ---------------------------------------------------------------
@@ -219,6 +236,77 @@ def test_placeholder_configurable(tmp_path: Path, anexos: dict[str, Path]) -> No
     assert "MI_MARCADOR" not in doc_xml
 
 
+def test_no_filtra_rutas_absolutas(salida_docx: Path, anexos: dict[str, Path]) -> None:
+    """Privacidad: los streams \\x01Ole10Native guardan solo el nombre del
+    archivo, nunca su ruta absoluta ni el `%TEMP%` de quien generó el
+    documento (ambos incluyen el nombre de usuario de Windows)."""
+    nombres = set(anexos)
+    with zipfile.ZipFile(salida_docx) as z:
+        bins = [z.read(n) for n in z.namelist() if n.endswith(".bin")]
+    assert bins
+    for binb in bins:
+        raw = read_cfb_stream(binb, "\x01Ole10Native")
+        campos = parsear_ole10native(raw)
+        assert campos["filename"] in nombres
+        assert campos["temp_path"] in nombres
+        # ni en la parte ANSI ni en la cola Unicode (los anexos viven bajo
+        # tests/_work/, ver conftest.py)
+        metadatos = raw.replace(campos["native_data"], b"")
+        for ruta in (str(Path.home()), str(Path(__file__).parent)):
+            assert ruta.encode("utf-16-le") not in metadatos
+            assert ruta.encode("latin-1", "replace") not in metadatos
+
+
+def test_placeholder_ausente_lanza(tmp_path: Path, anexos: dict[str, Path]) -> None:
+    """Sin el placeholder en la plantilla se lanza `ValueError` (antes se
+    generaba en silencio un `.docx` con las partes pero sin los objetos)."""
+    base = tmp_path / "_base_sin_marcador.docx"
+    doc = Document()
+    doc.add_paragraph("sin marcador")
+    doc.save(str(base))
+
+    salida = tmp_path / "salida.docx"
+    with pytest.raises(ValueError, match="OLE_AQUI"):
+        embeber_anexos(base, list(anexos.values()), salida)
+    assert not salida.exists()
+
+
+def test_no_pisa_partes_existentes(tmp_path: Path, docx_base: Path, anexos: dict[str, Path]) -> None:
+    """Si la plantilla ya trae objetos OLE (p.ej. salida de una corrida
+    previa), los nuevos usan rIds y nombres de parte libres en vez de
+    sobrescribir los existentes."""
+    previa = tmp_path / "previa.docx"
+    embeber_anexos(docx_base, list(anexos.values()), previa)
+    # la salida previa como plantilla, con un nuevo placeholder al final
+    with zipfile.ZipFile(previa) as z:
+        contenido = {n: z.read(n) for n in z.namelist()}
+    doc = contenido["word/document.xml"].decode("utf-8")
+    doc = doc.replace("</w:body>", "<w:p><w:r><w:t>OLE_AQUI</w:t></w:r></w:p></w:body>", 1)
+    contenido["word/document.xml"] = doc.encode("utf-8")
+    base2 = tmp_path / "base2.docx"
+    with zipfile.ZipFile(base2, "w") as z:
+        for n, d in contenido.items():
+            z.writestr(n, d)
+
+    salida = tmp_path / "salida2.docx"
+    embeber_anexos(base2, list(anexos.values()), salida)
+
+    n = len(anexos)
+    with zipfile.ZipFile(salida) as z:
+        nombres = z.namelist()
+        doc_xml = z.read("word/document.xml").decode("utf-8")
+        rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+    assert len(nombres) == len(set(nombres))
+    assert doc_xml.count("<w:object") == 2 * n
+    assert len([x for x in nombres if x.startswith("word/embeddings/")]) == 2 * n
+    assert len([x for x in nombres if x.startswith("word/media/oleicon")]) == 2 * n
+    ids = re.findall(r'Id="([^"]+)"', rels)
+    assert len(ids) == len(set(ids))
+    for attr in ("ShapeID", "ObjectID"):
+        valores = re.findall(attr + r'="([^"]+)"', doc_xml)
+        assert len(valores) == len(set(valores)) == 2 * n
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="requiere GDI de Windows")
 def test_iconos_embebidos_renderizan(salida_docx: Path) -> None:
     """Cada icono EMF embebido en el `.docx` de salida se ve de verdad
@@ -258,7 +346,11 @@ def test_word_com_reconoce_los_objetos(salida_docx: Path, anexos: dict[str, Path
     win32 = pytest.importorskip("win32com.client")
     import pywintypes
 
-    word = win32.DispatchEx("Word.Application")
+    pids_previos = _pids_winword()
+    try:
+        word = win32.DispatchEx("Word.Application")
+    except pywintypes.com_error as exc:
+        pytest.skip(f"Word no está instalado/registrado (p.ej. en CI): {exc}")
     word.Visible = False
     word.DisplayAlerts = 0
     try:
@@ -282,7 +374,7 @@ def test_word_com_reconoce_los_objetos(salida_docx: Path, anexos: dict[str, Path
         try:
             word.Quit()
         finally:
-            _matar_winword()
+            _matar_winword(pids_previos)
 
     assert total == len(anexos)
     assert all(progids)

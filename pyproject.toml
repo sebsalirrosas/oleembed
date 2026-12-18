@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,8 +8,9 @@ version = "0.1.0"
 description = "Embebe archivos como objetos OLE (icono) dentro de un .docx, sin Word ni COM en runtime (stdlib puro + ctypes, Windows-only)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "" }
-authors = [{ name = "" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Sebsali" }]
 keywords = ["ole", "docx", "word", "compound-file-binary", "ctypes"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -30,7 +31,14 @@ dependencies = []
 #   - pywin32           -> verificación opcional con Word COM (tests)
 #   - python-docx       -> generar el .docx base en ejemplos/tests
 #   - openpyxl          -> generar el .xlsx de muestra en ejemplos/tests
-dev = ["pytest", "olefile", "oletools", "pywin32", "python-docx", "openpyxl"]
+dev = [
+    "pytest>=8",
+    "olefile>=0.47",
+    "oletools>=0.60.2",
+    "pywin32>=306",
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+]
 
 [tool.setuptools.packages.find]
 include = ["oleembed*"]
