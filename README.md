@@ -3,6 +3,7 @@
 **Embed any file in a Word `.docx` as a clickable icon, without Word, COM
 or third-party packages.**
 
+[![tests](https://github.com/sebsalirrosas/oleembed/actions/workflows/tests.yml/badge.svg)](https://github.com/sebsalirrosas/oleembed/actions/workflows/tests.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen)
