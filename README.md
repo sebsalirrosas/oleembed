@@ -102,8 +102,9 @@ To use a different placeholder:
 embeber_anexos("template.docx", files, "output.docx", placeholder="ATTACHMENTS_HERE")
 ```
 
-> **Tip:** type the placeholder in one go and do not format only part of it.
-> Word may split text into several pieces ("runs") internally, and then the
+> [!TIP]
+> Type the placeholder in one go and do not format only part of it. Word may
+> split text into several pieces ("runs") internally, and then the
 > placeholder is not found.
 
 ## API
@@ -133,6 +134,17 @@ internal and may change.
 
 `embeber_anexos()` opens the template as a ZIP file, adds one embedded
 object per file and writes the result. Word is never started.
+
+```mermaid
+flowchart LR
+    F["Each file"] --> Q{"Office file?<br/>.xlsx .docx .pptx"}
+    Q -- yes --> N["Stored as is<br/>(native OLE object)"]
+    Q -- no --> P["Wrapped in an OLE Package<br/>(Compound File Binary,<br/>written in pure Python)"]
+    F --> I["System icon + file name<br/>drawn as EMF with GDI"]
+    N --> D["output.docx<br/>icon replaces the placeholder"]
+    P --> D
+    I --> D
+```
 
 | File type | How it is embedded | Double-click in Word opens it with |
 |---|---|---|
@@ -184,9 +196,10 @@ python -m pytest tests -v
 
 The tests are skipped automatically outside Windows.
 
-> **Note:** on machines where Office automation is restricted (for example
-> by some corporate security tools), opening any document through COM can
-> fail even when the document is fine. The Word test detects that case and is
+> [!NOTE]
+> On machines where Office automation is restricted (for example by some
+> corporate security tools), opening any document through COM can fail
+> even when the document is fine. The Word test detects that case and is
 > skipped instead of failing. The other tests already prove that the
 > document is correct.
 
