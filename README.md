@@ -1,122 +1,160 @@
 # oleembed
 
-Embebe archivos (`.xlsx`, `.pdf`, `.zip`, ...) como objetos OLE (mostrados
-como icono, doble clic abre el archivo) dentro de un `.docx`, **sin usar
-Word ni COM en runtime**.
+**Embed any file in a Word `.docx` as a clickable icon, without Word, COM
+or third-party packages.**
 
-Todo el código de runtime es **stdlib pura + `ctypes`** (sin dependencias
-externas): manipula el `.docx` como el paquete ZIP+XML que en realidad es, y
-usa la API de GDI de Windows (vía `ctypes`) solo para obtener los iconos
-reales del sistema.
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-## Requisitos
+<p align="center">
+  <img src="docs/images/before-after.png" width="760"
+       alt="Left: a Word template with an OLE_AQUI placeholder paragraph. Right: the generated document, where the placeholder was replaced by three icons: Q4 sales.xlsx, Signed contract.pdf and Source code.zip.">
+</p>
 
-- **Windows.** La librería usa GDI (`ctypes.windll.gdi32`/`user32`/`shell32`)
-  para: (1) obtener el icono real que el sistema asocia a cada extensión de
-  archivo, y (2) grabarlo como EMF (el formato de imagen que usa Word para
-  iconos de objetos OLE). No hay ruta de implementación equivalente fuera de
-  Windows.
-- Python 3.10+.
-- Word (vía `pywin32`) **no es necesario para generar documentos** — solo se
-  usa, opcionalmente, en los tests, para *validar* (con `Documents.Open` de
-  solo lectura) que Word reconoce los objetos generados.
+Write a placeholder in your `.docx` template, call `embeber_anexos()` with
+the files you want to attach, and get a new `.docx` in which each file is an
+embedded OLE object: Word shows it as an icon with the file name, and
+double-clicking it opens the file.
 
-## Instalación
+The `.docx` is edited directly as the ZIP + XML package it really is, so
+Word does not need to be installed or running.
 
-Desde la raíz del repositorio clonado:
+## Features
+
+- **No Word at runtime.** Works on machines without Office, such as servers
+  or scheduled jobs.
+- **No dependencies.** Only the Python standard library and `ctypes`.
+- **Real icons.** Each file gets the icon Windows associates with its type,
+  as when you insert it from Word.
+- **Native Office objects.** `.xlsx`, `.docx` and `.pptx` files are embedded
+  as native objects (for example `Excel.Sheet.12`), so they open in their
+  Office application.
+- **Any other file type.** `.pdf`, `.zip`, `.txt`, `.csv` and so on are
+  embedded as OLE "Package" objects, the same kind Word creates.
+- **No leaked paths.** Only the file name is stored, never its full path or
+  your Windows user name. Word itself does store them.
+- **Keeps existing objects.** If the template already contains embedded
+  objects, for example a previous output, they are kept and never
+  overwritten.
+
+<p align="center">
+  <img src="docs/images/icons.png" width="620"
+       alt="Six embedded objects as Word renders them: Budget.xlsx, Letter.docx, Invoice.pdf, Backup.zip, Notes.txt and Data.csv, each with its own system icon.">
+</p>
+
+## Requirements
+
+- **Windows.** The icons are read from Windows (Shell and GDI APIs through
+  `ctypes`) and drawn as EMF, the image format Word uses for object icons.
+  There is no equivalent on other operating systems.
+- **Python 3.10 or newer.**
+- **Word is not required** to generate documents. The test suite uses it
+  only optionally, to check that Word opens the result.
+
+## Installation
+
+From the root of the cloned repository:
 
 ```powershell
 python -m pip install -e .
 ```
 
-Para desarrollo (tests, ejemplos, herramientas de validación):
+For development (tests, examples and validation tools):
 
 ```powershell
 python -m pip install -e ".[dev]"
 ```
 
-## Uso rápido
+## Quick start
+
+1. Create a `.docx` template in Word (or with `python-docx`) and write
+   `OLE_AQUI` in an empty paragraph where the attachments should go.
+2. Call `embeber_anexos()`:
 
 ```python
 from oleembed import embeber_anexos
 
 embeber_anexos(
-    "plantilla_base.docx",   # .docx con un párrafo que contenga el placeholder
-    ["reporte.xlsx", "anexo.pdf", "datos.zip"],
-    "salida.docx",
+    "template.docx",                               # your template
+    ["report.xlsx", "contract.pdf", "data.zip"],   # files to embed, in order
+    "output.docx",                                 # the document to create
 )
 ```
 
-`plantilla_base.docx` es cualquier `.docx` válido (puede crearse con
-`python-docx`, o a mano en Word) que contenga, en algún párrafo, el texto
-placeholder — por defecto `"OLE_AQUI"`. Ese párrafo se reemplaza por un
-objeto OLE por cada archivo en `archivos`, en el mismo orden.
+The paragraph that contains the placeholder is replaced by one object per
+file, each in its own paragraph and in the order given.
 
-### El placeholder
-
-Si tu plantilla usa un marcador distinto, pásalo explícitamente:
+To use a different placeholder:
 
 ```python
-embeber_anexos(base, archivos, salida, placeholder="ANEXOS_AQUI")
+embeber_anexos("template.docx", files, "output.docx", placeholder="ATTACHMENTS_HERE")
 ```
 
-## Cómo funciona (resumen)
+> [!TIP]
+> Type the placeholder in one go and do not format only part of it. Word may
+> split text into several pieces ("runs") internally, and then the
+> placeholder is not found.
 
-- Archivos de Office (`.xlsx`, `.docx`, `.pptx`) se embeben como objeto OLE
-  **nativo**: el archivo se guarda tal cual como parte del paquete OOXML del
-  `.docx` (ProgID `Excel.Sheet.12`, etc.).
-- Cualquier otro archivo (`.zip`, `.pdf`, `.txt`, ...) se embebe como objeto
-  OLE genérico **"Package"**: se construye un Compound File Binary (CFB /
-  OLE2) en Python puro, con los streams `\x01CompObj`, `\x01Ole10Native` y
-  `\x03ObjInfo` que Word espera de un objeto Package real.
-- Cada objeto se muestra con el **icono real** que el sistema asocia a su
-  extensión (vía `SHGetFileInfo` + grabación EMF con GDI) y el nombre del
-  archivo como etiqueta debajo, igual que hace Word.
-
-Ver `docs/formato-ole-interno.md` para el detalle técnico profundo (layout
-binario exacto, simplificaciones del CFB, bugs históricos encontrados y
-corregidos, metodología de validación contra Word real).
-
-## API pública
+## API
 
 ```python
 def embeber_anexos(
-    docx_base: str | Path,
-    archivos: Iterable[str | Path],
-    salida: str | Path,
+    docx_base: str | Path,           # template .docx
+    archivos: Iterable[str | Path],  # files to embed
+    salida: str | Path,              # output .docx
     *,
     placeholder: str = "OLE_AQUI",
 ) -> None: ...
 ```
 
-Único punto de entrada del paquete (`oleembed.embeber_anexos`, re-exportado
-desde `oleembed/__init__.py`). El resto de los módulos (`oleembed.ole`,
-`oleembed.cfb`, `oleembed.icons`) son internals — no forman parte de la API
-soportada, aunque están documentados para quien necesite mantenerlos.
+- Raises `ValueError` if the template does not contain the placeholder. In
+  that case the output file is not created.
+- Raises the usual `OSError` if a file does not exist or a path is not
+  valid.
+- An empty list of files is allowed: the placeholder paragraph is simply
+  removed.
 
-## Estructura del proyecto
+`embeber_anexos` and the `PLACEHOLDER_DEFAULT` constant are the public API.
+The other modules (`oleembed.ole`, `oleembed.cfb`, `oleembed.icons`) are
+internal and may change.
 
+## How it works
+
+```mermaid
+flowchart LR
+    F["Each file"] --> Q{"Office file?<br/>.xlsx .docx .pptx"}
+    Q -- yes --> N["Stored as is<br/>(native OLE object)"]
+    Q -- no --> P["Wrapped in an OLE Package<br/>(Compound File Binary,<br/>written in pure Python)"]
+    F --> I["System icon + file name<br/>drawn as EMF with GDI"]
+    N --> D["output.docx<br/>icon replaces the placeholder"]
+    P --> D
+    I --> D
 ```
-oleembed/  (raíz del repo)
-├─ oleembed/          # el paquete (API pública: embeber_anexos)
-│  ├─ embed.py         # cirugía del .docx + embeber_anexos
-│  ├─ ole.py           # internals OLE "Package" (Ole10Native/CompObj/ObjInfo)
-│  ├─ cfb.py           # Compound File Binary (lectura/escritura)
-│  └─ icons.py         # iconos EMF reales por tipo de archivo
-├─ examples/          # ejemplo runnable, autocontenido
-├─ tests/             # pytest
-└─ docs/              # notas técnicas profundas para mantenedores
-```
 
-## Ejemplo
+- **Office files** are stored unchanged as parts of the `.docx` package.
+- **Other files** are wrapped in a Compound File Binary (OLE2) container,
+  built in pure Python, with the `\x01CompObj`, `\x01Ole10Native` and
+  `\x03ObjInfo` streams that Word expects from a real Package object.
+- **The icon** is the one Windows shows for that extension
+  (`SHGetFileInfo`), recorded together with the file name as an EMF image.
+
+The binary layouts, the shortcuts taken in the CFB writer, the bugs found
+along the way and how everything was checked against real Word are
+documented in [`docs/formato-ole-interno.md`](docs/formato-ole-interno.md)
+(in Spanish).
+
+## Example
 
 ```powershell
 python examples\demo_multi.py
 ```
 
-Genera sus propios archivos de muestra (un `.xlsx`, un `.zip` y un `.pdf`) y
-produce un `.docx` con los tres embebidos como objetos OLE, sin abrir Word.
-Requiere `python-docx` y `openpyxl` (incluidos en el extra `dev`).
+The example creates its own sample files (an `.xlsx`, a `.zip` and a
+`.pdf`) and writes `examples\_salida\salida_multi_demo.docx` with the three
+of them embedded, without opening Word. It needs `python-docx` and
+`openpyxl`, included in the `dev` extra.
 
 ## Tests
 
@@ -125,48 +163,59 @@ python -m pip install -e ".[dev]"
 python -m pytest tests -v
 ```
 
-- `tests/test_embed.py` — estructura del `.docx` generado (N objetos,
-  content types, relaciones), round-trip SHA256 de cada anexo embebido
-  contra el original (con `olefile`, parser independiente, además del
-  lector propio), y que los iconos EMF embebidos se vean de verdad
-  (oráculo GDI). Incluye una verificación opcional con Word COM
-  (`Documents.Open`, solo lectura) que se salta si no hay `pywin32`
-  instalado.
-- `tests/test_icons.py` — oráculo GDI (`SetEnhMetaFileBits` +
-  `PlayEnhMetaFile`) que confirma que cada icono EMF generado muestra
-  contenido real (icono y etiqueta), sin necesitar Word ni captura de
-  pantalla.
+- `tests/test_embed.py` checks the structure of the generated `.docx`
+  (objects, content types and relationships), that every embedded file is
+  byte-for-byte identical to the original (SHA-256, read back with the
+  independent `olefile` parser), that no absolute paths leak into the
+  document, the error when the placeholder is missing, and that existing
+  objects are never overwritten.
+- `tests/test_icons.py` draws every generated EMF icon with GDI and checks
+  that both the icon and the label are really visible, without Word or
+  screenshots.
+- An optional test opens the result in Word through COM (read-only) and
+  checks that Word recognizes every object. It is skipped when `pywin32` or
+  Word are not available, as in CI. It only closes the Word process it
+  started, never your own Word windows.
 
-> **Caveat de entorno (verificación con Word COM).** En algunos entornos
-> con automatización de Office restringida (p.ej. ciertos sandboxes/EDR
-> corporativos), `Documents.Open` vía COM puede fallar con un
-> `pywintypes.com_error` genérico incluso para un `.docx` sin ningún objeto
-> OLE — un bloqueo del entorno, no un defecto del `.docx` generado. El test
-> detecta ese caso puntual y se salta (`pytest.skip`) en vez de fallar; la
-> corrección del documento ya queda demostrada, de forma independiente, por
-> los otros tres tests (estructura, round-trip SHA256 con `olefile`, y
-> oráculo GDI sobre los iconos realmente embebidos). En un entorno de
-> desarrollo/CI normal, este test valida además que Word reconoce los N
-> objetos con su ProgID correcto.
+The tests are skipped automatically outside Windows.
 
-Ambos módulos de test se saltan automáticamente fuera de Windows.
+> [!NOTE]
+> On machines where Office automation is restricted (for example by some
+> corporate security tools), opening any document through COM can fail
+> even when the document is fine. The Word test detects that case and is
+> skipped instead of failing. The other tests already prove that the
+> document is correct.
 
-## Seguridad
+## Project structure
 
-- **Sin rutas de la máquina de origen.** El stream `Ole10Native` de los
-  objetos "Package" guarda solo el *nombre* del archivo, nunca su ruta
-  absoluta ni el `%TEMP%` de quien genera el documento (Word sí lo hace, y
-  así filtra el usuario de Windows y la estructura de carpetas).
-- **Plantillas de confianza.** `docx_base` y los anexos se leen completos en
-  memoria; un `.docx` es un ZIP, así que una plantilla maliciosa podría ser
-  un *zip bomb*. Usa solo plantillas propias o validadas.
-- **Cualquier archivo se embebe tal cual**, incluidos ejecutables
-  (`.exe`, `.js`, `.bat`, ...). Embeber ejecutables en objetos OLE Package es
-  una técnica de phishing conocida: si los anexos vienen de terceros, filtra
-  las extensiones antes de llamar a `embeber_anexos`.
+```
+oleembed/            (repository root)
+├─ oleembed/         the package (public API: embeber_anexos)
+│  ├─ embed.py       edits the .docx; embeber_anexos
+│  ├─ ole.py         OLE "Package" internals (Ole10Native, CompObj, ObjInfo)
+│  ├─ cfb.py         Compound File Binary reader and writer
+│  └─ icons.py       real system icons as EMF
+├─ examples/         runnable, self-contained example
+├─ tests/            pytest suite
+└─ docs/             technical notes for maintainers, and README images
+```
 
-Para reportar una vulnerabilidad, ver [`SECURITY.md`](SECURITY.md).
+## Security
 
-## Licencia
+- **No paths from your machine.** The `Ole10Native` stream of Package
+  objects stores only the file name, never its full path or the `%TEMP%`
+  folder of whoever created the document. Word stores both, which reveals
+  your Windows user name and folder layout.
+- **Use trusted templates.** The template and the files are read fully into
+  memory. A `.docx` is a ZIP file, so a malicious template could be a
+  "zip bomb".
+- **Every file is embedded as is, executables included** (`.exe`, `.js`,
+  `.bat`, ...). Hiding executables in OLE Package objects is a known
+  phishing technique: if the files come from other people, filter their
+  extensions before calling `embeber_anexos`.
 
-[MIT](LICENSE).
+To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
